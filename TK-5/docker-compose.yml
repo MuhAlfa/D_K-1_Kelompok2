@@ -1,0 +1,60 @@
+# Toko UMKM multi-container: web (Nginx) + api (Python) + data (volume SQLite)
+# Jalankan DARI folder ini (~/toko-umkm/tk-5):  docker compose up -d --build
+# Hentikan: docker compose down   (data tetap)      Hapus data: docker compose down -v
+name: tk5
+
+services:
+  # tugas sekali jalan: membuat data dummy di volume bila belum ada, lalu mengatur pemilik folder
+  dbinit:
+    build:
+      context: ..                  # folder toko-umkm (berisi app/ dan web/)
+      dockerfile: tk-5/Dockerfile
+    image: tk5-api:slim
+    user: "0:0"
+    command: ["sh", "-c", "[ -f /data/toko.db ] || python3 generate_data.py /data/toko.db 300; chown -R 10001:10001 /data"]
+    volumes: [dbdata:/data]
+    restart: "no"
+
+  api:
+    image: tk5-api:slim
+    container_name: tk5-api
+    depends_on:
+      dbinit:
+        condition: service_completed_successfully
+    user: "10001:10001"
+    volumes: [dbdata:/data]
+    # batas sumber daya (cgroups)
+    mem_limit: 128m
+    memswap_limit: 128m            # sama dengan mem_limit = tanpa swap
+    cpus: "0.5"
+    pids_limit: 100
+    # pengerasan ringan
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/status', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+    restart: unless-stopped
+
+  web:
+    image: nginx:alpine
+    container_name: tk5-web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["8081:80"]             # 80 dan 8080 dipakai tumpukan VM
+    volumes:
+      - ../web/index.html:/usr/share/nginx/html/index.html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: "0.5"
+    restart: unless-stopped
+
+volumes:
+  dbdata:
